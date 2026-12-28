@@ -14,6 +14,8 @@ import { syncAdmissionRefs } from "@/lib/referenceHelper";
 import { getStudentBalance, recomputeAndStoreAdmissionBalance } from "@/lib/studentBalanceService";
 import { logAuditEntry, diffAndLogAudit } from "@/lib/auditLogger";
 import { withOptionalTransaction } from "@/lib/transactionHelper";
+import { isFollowupOnlyUpdate, canLogFeeFollowup, isOutsideBrandScope } from "@/lib/feeFollowup";
+import { toPaise } from "@/lib/money";
 import { BatchRuleError, enforceSeatAfterAssign, findBatchByAnyId, resolveBatchForAssignment, isTeacherRole } from "@/lib/batchRules";
 
 export async function GET(
@@ -121,6 +123,57 @@ export async function GET(
   }
 }
 
+async function saveFeeFollowup(id: string, body: any, user: any) {
+  if (!canLogFeeFollowup(user.role)) {
+    return NextResponse.json({ success: false, message: "Forbidden: your role cannot record fee follow-ups." }, { status: 403 });
+  }
+  const filter = mongoose.Types.ObjectId.isValid(id) ? { _id: id } : { admissionId: id };
+  const existing: any = await Admission.findOne(filter).lean();
+  if (!existing) {
+    return NextResponse.json({ success: false, message: "Student record not found" }, { status: 404 });
+  }
+  if (isOutsideBrandScope(user.role, user.brandScope, existing.brand)) {
+    return NextResponse.json({ success: false, message: "Access denied for this brand student" }, { status: 403 });
+  }
+
+  const set: any = {};
+  for (const key of ["lastFollowupDate", "nextFollowupDate", "ptpDate"]) {
+    if (body[key]) set[key] = new Date(body[key]);
+  }
+  if (body.lastFollowupNotes !== undefined) set.lastFollowupNotes = body.lastFollowupNotes;
+  if (body.ptpAmount !== undefined) set.ptpAmount = Number(body.ptpAmount);
+
+  const f = body.feeFollowup;
+  const entry = {
+    status: f.status,
+    ptpDate: f.ptpDate ? new Date(f.ptpDate) : undefined,
+    ptpAmount: Number(f.ptpAmount) || 0,
+    ptpAmountPaise: toPaise(Number(f.ptpAmount) || 0),
+    expectedPaymentMode: f.expectedPaymentMode,
+    nextFollowupDate: f.nextFollowupDate ? new Date(f.nextFollowupDate) : undefined,
+    nextFollowupTime: f.nextFollowupTime,
+    priority: f.priority,
+    remarks: f.remarks,
+    assignedTo: f.assignedTo,
+    createdAt: new Date(),
+  };
+
+  await diffAndLogAudit({
+    collectionName: "admissions",
+    docId: existing._id,
+    action: "UPDATE",
+    oldDoc: existing,
+    newDoc: { ...existing, ...set },
+    userId: user._id,
+  });
+  const updated = await Admission.findOneAndUpdate(
+    { _id: existing._id },
+    { $set: set, $push: { feeFollowups: entry } },
+    { new: true }
+  );
+  return NextResponse.json({ success: true, message: "Follow-up recorded", data: updated });
+}
+
 export async function PUT(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
@@ -132,6 +185,14 @@ export async function PUT(
     const user = await getUserFromCookies();
     if (!user) {
       return NextResponse.json({ success: false, message: "Unauthorized" }, { status: 401 });
+    }
+
+    const body = await req.json();
+
+    // Logging a follow-up changes only follow-up fields: fees and balances are left untouched,
+    // and everyone who can work Pending Collection may do it.
+    if (isFollowupOnlyUpdate(body)) {
+      return await saveFeeFollowup(id, body, user);
     }
 
     const userRole = (user.role || "").toLowerCase();
@@ -157,7 +218,6 @@ export async function PUT(
       return NextResponse.json({ success: false, message: "Forbidden: Authorized roles only can edit student records." }, { status: 403 });
     }
 
-    const body = await req.json();
     const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const trimmedId = decodeURIComponent(id || "").trim();
 
@@ -278,16 +338,17 @@ export async function PUT(
       // Authoritative balance strictly from verified payments in ledger
       const balanceInfo = await getStudentBalance(existingDoc._id);
       remainingBalance = balanceInfo.remainingBalance;
-    } else if (Array.isArray(formattedEmiPlan) && formattedEmiPlan.length > 0) {
+    } else if (body.customEmiPlan !== undefined && Array.isArray(formattedEmiPlan) && formattedEmiPlan.length > 0) {
       const unpaidSum = formattedEmiPlan
         .filter((e: any) => !e.isPaid)
         .reduce((sum: number, e: any) => sum + (Number(e.amount) || 0), 0);
       remainingBalance = unpaidSum;
     } else if (body.remainingBalance !== undefined) {
       remainingBalance = Number(body.remainingBalance);
-    } else {
+    } else if (["finalFee", "registrationAmount", "amountReceivedToday"].some((k) => body[k] !== undefined)) {
       remainingBalance = calculatedBalance;
     }
+    // Otherwise no money field was edited: keep the stored balance
 
     let assignedBatchName = body.batch !== undefined ? String(body.batch ?? "").trim() : existingDoc.batch;
     let assignedBatchId: any = body.batchId !== undefined ? body.batchId : existingDoc.batchId;

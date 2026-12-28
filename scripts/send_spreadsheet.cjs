@@ -2,9 +2,9 @@ const mongoose = require("mongoose");
 const nodemailer = require("nodemailer");
 const ExcelJS = require("exceljs");
 
-const MONGODB_URI = "mongodb+srv://syncforgesolutions_db_user:MySecurePassword12@cluster0.jq4axfo.mongodb.net/syncforge_db?retryWrites=true&w=majority&appName=Cluster0";
+const MONGODB_URI = process.env.MONGODB_URI;
 const SMTP_USER = "sc@caddmantra.com";
-const SMTP_PASS = "uqpbmaxoashfpauk";
+const SMTP_PASS = process.env.SMTP_PASS;
 const SMTP_HOST = "smtp.gmail.com";
 const SMTP_PORT = 465;
 const DEFAULT_ADMIN_EMAIL = "sc@caddmantra.com";

@@ -3,6 +3,13 @@
 import { todayKey } from "@/lib/dates";
 import React, { useState, useEffect } from "react";
 
+// Outcomes where the student actually committed to a payment
+const PROMISE_STATUSES = [
+  "PTP (Promised to Pay)",
+  "Partial Payment Promised",
+  "Cheque / Bank Transfer Pending",
+];
+
 interface FeeFollowupModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -23,11 +30,11 @@ export default function FeeFollowupModal({
   // Fee Follow-up Specific Form Fields
   const [followupStatus, setFollowupStatus] = useState<string>("PTP (Promised to Pay)");
   const [ptpDate, setPtpDate] = useState<string>(todayYYYYMMDD);
-  const [ptpAmount, setPtpAmount] = useState<number | "">(record?.pendingDueAmount || record?.remainingBalance || "");
+  const [ptpAmount, setPtpAmount] = useState<number | "">(record?.pendingInstallmentAmount || record?.pendingDueAmount || record?.remainingBalance || "");
   const [expectedPaymentMode, setExpectedPaymentMode] = useState<string>("UPI / QR Code");
   
   const [nextFollowupDate, setNextFollowupDate] = useState<string>(todayYYYYMMDD);
-  const [nextFollowupTime, setNextFollowupTime] = useState<string>("11:00 AM");
+  const [nextFollowupTime, setNextFollowupTime] = useState<string>("11:00");
   const [priority, setPriority] = useState<string>("High");
   const [assignedTo, setAssignedTo] = useState<string>(record?.counsellor || record?.assignedCrmAdvisor || "");
   const [remarks, setRemarks] = useState<string>("");
@@ -42,7 +49,7 @@ export default function FeeFollowupModal({
       setRemarks("");
       setPtpDate(todayYYYYMMDD);
       setFollowupStatus("PTP (Promised to Pay)");
-      setPtpAmount(record.pendingDueAmount || record.remainingBalance || "");
+      setPtpAmount(record.pendingInstallmentAmount || record.pendingDueAmount || record.remainingBalance || "");
       setAssignedTo(record.counsellor || record.assignedCrmAdvisor || "");
       fetchFollowupHistory();
     }
@@ -64,13 +71,20 @@ export default function FeeFollowupModal({
         }));
 
         const tasks = json.data.tasks || [];
-        const feeTasks = tasks.filter(
-          (t: any) =>
-            (t.taskType || "").toLowerCase().includes("fee") ||
-            (t.taskType || "").toLowerCase().includes("emi") ||
-            (t.title || "").toLowerCase().includes("fee") ||
-            (t.title || "").toLowerCase().includes("emi")
-        );
+        // The API also matches tasks by name, so keep only this student's own
+        const ownIds = [String(record._id), adm.admissionId].filter(Boolean);
+        const feeTasks = tasks.filter((t: any) => {
+          if (t.linkedStudentId && !ownIds.includes(String(t.linkedStudentId))) return false;
+          const text = `${t.taskType || ""} ${t.title || ""}`;
+          if (!/\b(fee|emi)\b/i.test(text)) return false;
+          // Each saved follow-up also creates a reminder task: don't list it a second time
+          const isReminderCopy =
+            t.taskType === "Fee Followup" &&
+            savedFeeFollowups.some(
+              (f: any) => Math.abs(new Date(f.createdAt).getTime() - new Date(t.createdAt).getTime()) < 60_000
+            );
+          return !isReminderCopy;
+        });
 
         const combined = [...savedFeeFollowups, ...feeTasks].sort(
           (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
@@ -86,6 +100,8 @@ export default function FeeFollowupModal({
 
   if (!isOpen || !record) return null;
 
+  const isPromise = PROMISE_STATUSES.includes(followupStatus);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!remarks.trim()) {
@@ -93,40 +109,58 @@ export default function FeeFollowupModal({
       return;
     }
 
+    if (isPromise && (!ptpDate || !ptpAmount || Number(ptpAmount) <= 0)) {
+      alert("Please enter the promised date and an amount greater than zero.");
+      return;
+    }
+
     setIsSubmitting(true);
     try {
+      const time = nextFollowupTime || "11:00";
+      const [hours, minutes] = time.split(":").map(Number);
+      const timeLabel = `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${hours < 12 ? "AM" : "PM"}`;
+      const promiseDate = isPromise ? new Date(ptpDate).toISOString() : null;
+      const promiseAmount = isPromise ? Number(ptpAmount) : 0;
+      const promiseText = isPromise ? `\nPromised Amount: ₹${promiseAmount}\nPTP Date: ${ptpDate}\nPayment Mode: ${expectedPaymentMode}` : "";
+
       // 1. Update Admission record with last fee follow-up details & push to feeFollowups array
       const updatePayload = {
         lastFollowupDate: new Date().toISOString(),
-        lastFollowupNotes: `[${followupStatus}] ${remarks}${ptpAmount ? ` | Promised Amount: ₹${ptpAmount}` : ""}${ptpDate ? ` | PTP Date: ${ptpDate}` : ""}`,
-        nextFollowupDate: nextFollowupDate ? new Date(nextFollowupDate).toISOString() : null,
-        ptpDate: ptpDate ? new Date(ptpDate).toISOString() : null,
-        ptpAmount: ptpAmount ? Number(ptpAmount) : 0,
+        lastFollowupNotes: `[${followupStatus}] ${remarks}${isPromise ? ` | Promised Amount: ₹${promiseAmount} | PTP Date: ${ptpDate}` : ""}`,
+        nextFollowupDate: new Date(nextFollowupDate).toISOString(),
+        // Only a new promise replaces the stored one (an unanswered call must not)
+        ...(isPromise ? { ptpDate: promiseDate, ptpAmount: promiseAmount } : {}),
         feeFollowup: {
           status: followupStatus,
-          ptpDate: ptpDate ? new Date(ptpDate).toISOString() : null,
-          ptpAmount: ptpAmount ? Number(ptpAmount) : 0,
-          expectedPaymentMode,
-          nextFollowupDate: nextFollowupDate ? new Date(nextFollowupDate).toISOString() : null,
-          nextFollowupTime,
+          ptpDate: promiseDate,
+          ptpAmount: promiseAmount,
+          expectedPaymentMode: isPromise ? expectedPaymentMode : "",
+          nextFollowupDate: new Date(nextFollowupDate).toISOString(),
+          nextFollowupTime: timeLabel,
           priority,
           remarks,
           assignedTo: assignedTo || "Staff",
         },
       };
 
-      await fetch(`/api/admissions/${record._id}`, {
+      const saveRes = await fetch(`/api/admissions/${record._id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(updatePayload),
       });
+      const saveJson = await saveRes.json().catch(() => ({}));
+      if (!saveRes.ok || !saveJson.success) {
+        alert(`Failed to record fee follow-up. ${saveJson.message || ""}`);
+        return;
+      }
 
       // 2. Create a Fee Follow-up Task for tracking in Overdue & Task Center
       const taskPayload = {
         title: `Fee Follow-up: ${record.studentName || record.fullName} (${followupStatus})`,
-        description: `Status: ${followupStatus}\nPromised Amount: ₹${ptpAmount || 0}\nPTP Date: ${ptpDate}\nPayment Mode: ${expectedPaymentMode}\nRemarks: ${remarks}`,
+        description: `Status: ${followupStatus}${promiseText}\nRemarks: ${remarks}`,
         taskType: "Fee Followup",
-        dueDate: nextFollowupDate ? new Date(`${nextFollowupDate}T11:00:00.000Z`) : new Date(),
+        // The chosen time is Indian time
+        dueDate: new Date(`${nextFollowupDate}T${time}:00+05:30`).toISOString(),
         assignedTo: assignedTo || "Staff",
         priority: priority || "High",
         status: "Pending",
@@ -134,11 +168,18 @@ export default function FeeFollowupModal({
         linkedStudentName: record.studentName || record.fullName,
       };
 
-      await fetch("/api/tasks", {
+      const taskRes = await fetch("/api/tasks", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(taskPayload),
       });
+      if (!taskRes.ok) {
+        // The follow-up itself is saved: close so it is not entered twice
+        alert("Follow-up saved, but the reminder task could not be created. Please add the task manually.");
+        onSuccess();
+        onClose();
+        return;
+      }
 
       alert("Fee follow-up recorded successfully!");
       setRemarks("");
@@ -260,6 +301,7 @@ export default function FeeFollowupModal({
               </div>
 
               {/* PTP Details Grid */}
+              {isPromise && (
               <div className="bg-amber-50/60 border border-amber-200/80 rounded-2xl p-4 space-y-3">
                 <span className="text-[11px] font-black text-amber-800 uppercase tracking-wider block">
                   💰 Promise to Pay (PTP) Details
@@ -304,12 +346,15 @@ export default function FeeFollowupModal({
                 </div>
               </div>
 
+              )}
+
               {/* Next Follow-up Schedule Grid */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">Next Follow-up Date</label>
                   <input
                     type="date"
+                    required
                     value={nextFollowupDate}
                     onChange={(e) => setNextFollowupDate(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800 focus:outline-none"
@@ -319,8 +364,7 @@ export default function FeeFollowupModal({
                 <div>
                   <label className="block text-slate-700 font-bold mb-1">Preferred Time</label>
                   <input
-                    type="text"
-                    placeholder="11:00 AM"
+                    type="time"
                     value={nextFollowupTime}
                     onChange={(e) => setNextFollowupTime(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold text-slate-800 focus:outline-none"
