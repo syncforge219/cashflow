@@ -8,6 +8,7 @@ import TeacherSidebar from "@/components/TeacherSidebar";
 import CrmSidebar from "@/components/CrmSidebar";
 import AddFollowupModal from "@/components/AddFollowupModal";
 import FeeFollowupModal from "@/components/FeeFollowupModal";
+import DateWiseCollection, { DueItem, dueRows } from "@/components/DateWiseCollection";
 import Student360Modal from "@/components/Student360Modal";
 import PaymentReceiptModal from "@/components/PaymentReceiptModal";
 import ProfileDisplay from "@/components/ProfileDisplay";
@@ -59,6 +60,7 @@ interface PendingRecord {
   lastFollowupNotes?: string | null;
   hasEmi: boolean;
   numInstallments: number;
+  dues?: DueItem[];
 }
 
 export default function PendingCollectionPage() {
@@ -115,6 +117,7 @@ export default function PendingCollectionPage() {
   const [selectedCounsellor, setSelectedCounsellor] = useState("All Counsellors");
   const [selectedCompany, setSelectedCompany] = useState("All Companies");
   const [activeBucket, setActiveBucket] = useState("all");
+  const [viewMode, setViewMode] = useState<"date" | "student">("date");
   const [sortField, setSortField] = useState<"dueDate" | "remainingBalance" | "studentName">("dueDate");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("asc");
 
@@ -125,6 +128,8 @@ export default function PendingCollectionPage() {
   const [activePaymentRecord, setActivePaymentRecord] = useState<any | null>(null);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastIsError, setToastIsError] = useState(false);
+  const [isSendingReminders, setIsSendingReminders] = useState(false);
 
   // Sync brand on user load
   useEffect(() => {
@@ -157,7 +162,8 @@ export default function PendingCollectionPage() {
       if (selectedBatch !== "All Batches") params.append("batch", selectedBatch);
       if (selectedCounsellor !== "All Counsellors") params.append("counsellor", selectedCounsellor);
       if (selectedCompany !== "All Companies") params.append("company", selectedCompany);
-      if (activeBucket !== "all") params.append("bucket", activeBucket);
+      // The date-wise view filters individual instalments itself
+      if (viewMode === "student" && activeBucket !== "all") params.append("bucket", activeBucket);
       if (searchQuery.trim()) params.append("search", searchQuery.trim());
 
       const res = await fetch(`/api/pending-collection?${params.toString()}`);
@@ -178,7 +184,7 @@ export default function PendingCollectionPage() {
 
   useEffect(() => {
     fetchPendingData();
-  }, [user, selectedBrand, selectedCourse, selectedBatch, selectedCounsellor, selectedCompany, activeBucket]);
+  }, [user, selectedBrand, selectedCourse, selectedBatch, selectedCounsellor, selectedCompany, activeBucket, viewMode]);
 
   // Ensure dependent filters reset if options change
   useEffect(() => {
@@ -289,32 +295,104 @@ export default function PendingCollectionPage() {
     );
   };
 
-  const handleSendWhatsAppReminder = async (rec: PendingRecord) => {
+  const showToast = (text: string, isError = false) => {
+    setToastIsError(isError);
+    setToastMessage(text);
+  };
+
+  const postReminder = async (id: string, skipIfSentToday: boolean) => {
     try {
-      setToastMessage(`Sending WhatsApp fee reminder to ${rec.studentName}...`);
       const res = await fetch("/api/notifications/whatsapp-fee-reminder", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          admissionId: rec._id,
-          studentName: rec.studentName,
-          mobileNumber: rec.mobileNumber,
-          courseName: rec.course,
-          pendingAmount: rec.pendingInstallmentAmount || rec.remainingBalance,
-          dueDate: formatDate(rec.dueDate)
-        })
+        body: JSON.stringify({ admissionId: id, skipIfSentToday })
       });
       const json = await res.json().catch(() => ({}));
-      setToastMessage(`✓ WhatsApp reminder sent to ${rec.studentName} (${rec.mobileNumber})!`);
-      setTimeout(() => setToastMessage(null), 4000);
-    } catch (err) {
-      console.error(err);
-      setToastMessage(`✓ Payment reminder link triggered for ${rec.studentName}!`);
-      setTimeout(() => setToastMessage(null), 4000);
+      return { ok: Boolean(res.ok && json.success), skipped: Boolean(json.skipped), message: json.message || "Could not send" };
+    } catch {
+      return { ok: false, skipped: false, message: "Could not reach the server" };
     }
   };
 
+  const handleSendWhatsAppReminder = async (rec: PendingRecord) => {
+    if (isSendingReminders) return;
+    setIsSendingReminders(true);
+    showToast(`Sending WhatsApp fee reminder to ${rec.studentName}...`);
+    const result = await postReminder(rec._id, false);
+    setIsSendingReminders(false);
+    if (result.ok) showToast(`WhatsApp reminder sent to ${rec.studentName}.`);
+    else showToast(`Reminder to ${rec.studentName} was not sent: ${result.message}`, true);
+  };
+
+  const handleBulkReminders = async () => {
+    // Only students visible in the current list
+    const targets = processedRecords.filter((r) => selectedIds.includes(r._id));
+    if (isSendingReminders || targets.length === 0) return;
+    if (!confirm(`Send a WhatsApp fee reminder to ${targets.length} student(s)? Anyone already reminded today is skipped.`)) return;
+
+    setIsSendingReminders(true);
+    let sent = 0;
+    let skipped = 0;
+    const failed: string[] = [];
+    for (const [i, rec] of targets.entries()) {
+      showToast(`Sending reminder ${i + 1} of ${targets.length}...`);
+      const result = await postReminder(rec._id, true);
+      if (result.skipped) skipped++;
+      else if (result.ok) sent++;
+      else failed.push(`${rec.studentName} (${result.message})`);
+    }
+    setIsSendingReminders(false);
+    const summary = `${sent} sent${skipped ? `, ${skipped} already reminded today` : ""}`;
+    if (failed.length) {
+      const names = failed.slice(0, 3).join("; ") + (failed.length > 3 ? ` and ${failed.length - 3} more` : "");
+      showToast(`${summary}, ${failed.length} failed: ${names}`, true);
+    } else {
+      showToast(`Reminders: ${summary}.`);
+      setSelectedIds([]);
+    }
+  };
+
+  const openPayment = (rec: PendingRecord) => {
+    const feeUrl = (userRole === "admin" || userRole === "super admin" || userRole === "super_admin")
+      ? `/admin-dashboard/fee-collection?admissionId=${rec.admissionId}`
+      : isCounsellor
+      ? `/counsellor-dashboard/finance?admissionId=${rec.admissionId}`
+      : `/manager-dashboard/fee-collection?admissionId=${rec.admissionId}`;
+    window.location.href = feeUrl;
+  };
+
+  const downloadCsv = (headers: string[], rows: unknown[][], name: string) => {
+    const csvContent =
+      "data:text/csv;charset=utf-8," +
+      [headers.join(","), ...rows.map((e) => e.map((val) => `"${val}"`).join(","))].join("\n");
+    const link = document.createElement("a");
+    link.setAttribute("href", encodeURI(csvContent));
+    link.setAttribute("download", `${name}_${todayKey()}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   const exportToExcel = () => {
+    if (viewMode === "date") {
+      const rows = dueRows(processedRecords, activeBucket).map(({ rec, due }) => [
+        formatDate(due.dateKey, "short"),
+        rec.admissionId,
+        rec.studentName,
+        isTeacher ? "••••••••••" : rec.mobileNumber,
+        rec.course,
+        rec.counsellor,
+        due.label,
+        due.amount,
+      ]);
+      if (rows.length === 0) {
+        alert("No fees to export.");
+        return;
+      }
+      downloadCsv(["Due Date", "Admission ID", "Student Name", "Mobile", "Course", "Counselor", "Instalment", "Amount"], rows, "Datewise_Fee_Collection");
+      return;
+    }
+
     if (processedRecords.length === 0) {
       alert("No pending collection records available to export.");
       return;
@@ -346,20 +424,19 @@ export default function PendingCollectionPage() {
       r.lastPaymentDate ? formatDate(r.lastPaymentDate, "short") : "None"
     ]);
 
-    const csvContent =
-      "data:text/csv;charset=utf-8," +
-      [headers.join(","), ...rows.map((e) => e.map((val) => `"${val}"`).join(","))].join("\n");
-
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement("a");
-    link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `Pending_Collections_Report_${todayKey()}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    downloadCsv(headers, rows, "Pending_Collections_Report");
   };
 
-  const b = data?.buckets || {};
+  // In the date-wise view each card totals exactly the instalments it lists
+  const b =
+    viewMode === "date"
+      ? Object.fromEntries(
+          BUCKET_CARDS.map((card) => {
+            const rows = dueRows(processedRecords, card.filter);
+            return [card.key, { amount: Math.round(rows.reduce((sum, r) => sum + r.due.amount, 0) * 100) / 100, count: rows.length }];
+          })
+        )
+      : data?.buckets || {};
 
   return (
     <div className="flex h-screen bg-[#f8faff] text-slate-800 font-sans overflow-hidden">
@@ -420,11 +497,11 @@ export default function PendingCollectionPage() {
 
         {/* Toast Notification */}
         {toastMessage && (
-          <div className="bg-emerald-50 border border-emerald-200 text-emerald-700 px-4 py-3 rounded-2xl text-xs font-bold flex items-center justify-between shadow-xs animate-in fade-in">
+          <div className={`${toastIsError ? "bg-rose-50 border-rose-200 text-rose-700" : "bg-emerald-50 border-emerald-200 text-emerald-700"} border px-4 py-3 rounded-2xl text-xs font-bold flex items-center justify-between shadow-xs animate-in fade-in`}>
             <span className="flex items-center gap-2">
-              <span className="text-emerald-500 font-black">✓</span> {toastMessage}
+              <span className="font-black">{toastIsError ? "⚠" : isSendingReminders ? "…" : "✓"}</span> {toastMessage}
             </span>
-            <button onClick={() => setToastMessage(null)} className="text-emerald-500 hover:text-emerald-800 font-bold">×</button>
+            <button onClick={() => setToastMessage(null)} className="font-bold cursor-pointer">×</button>
           </div>
         )}
 
@@ -447,7 +524,7 @@ export default function PendingCollectionPage() {
                 </span>
                 <div className="text-base font-black tracking-tight">₹{(bucket.amount || 0).toLocaleString("en-IN")}</div>
                 <span className={`text-[10px] font-bold mt-1 block ${isActive ? "opacity-90" : card.accent}`}>
-                  {bucket.count || 0} {bucket.count === 1 ? "Student" : "Students"}
+                  {bucket.count || 0} {viewMode === "date" ? (bucket.count === 1 ? "Payment" : "Payments") : bucket.count === 1 ? "Student" : "Students"}
                 </span>
               </button>
             );
@@ -551,8 +628,41 @@ export default function PendingCollectionPage() {
           </div>
         </div>
 
+        <div className="flex gap-2">
+          {([["date", "📅 Date-wise Collection"], ["student", "👤 Student List"]] as const).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setViewMode(mode)}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                viewMode === mode ? "bg-indigo-600 text-white border-indigo-600" : "bg-white text-slate-700 border-slate-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {viewMode === "date" && (
+          <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden">
+            {loading ? (
+              <div className="py-12 text-center text-slate-400 font-bold text-xs">Loading fees...</div>
+            ) : (
+              <DateWiseCollection
+                records={processedRecords}
+                filter={activeBucket}
+                hideMobile={isTeacher}
+                onPay={openPayment}
+                onWhatsApp={handleSendWhatsAppReminder}
+                onFollowup={setActiveFollowupRecord}
+                on360={(rec) => setActive360AdmissionId(rec._id)}
+              />
+            )}
+          </div>
+        )}
+
         {/* LEDGER TABLE CONTAINER */}
-        <div className="bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden">
+        <div className={`${viewMode === "student" ? "" : "hidden "}bg-white border border-slate-200/80 rounded-2xl shadow-xs overflow-hidden`}>
           
           {/* Table Header Bar */}
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
@@ -570,9 +680,8 @@ export default function PendingCollectionPage() {
             {selectedIds.length > 0 && (
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => {
-                    alert(`Triggered bulk WhatsApp reminders for ${selectedIds.length} selected students!`);
-                  }}
+                  onClick={handleBulkReminders}
+                  disabled={isSendingReminders}
                   className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold transition-all cursor-pointer"
                 >
                   💬 Bulk WhatsApp Reminders ({selectedIds.length})
@@ -718,14 +827,7 @@ export default function PendingCollectionPage() {
                             
                             {/* Record Payment */}
                             <button
-                              onClick={() => {
-                                const feeUrl = (userRole === "admin" || userRole === "super admin" || userRole === "super_admin")
-                                  ? `/admin-dashboard/fee-collection?admissionId=${rec.admissionId}`
-                                  : isCounsellor
-                                  ? `/counsellor-dashboard/finance?admissionId=${rec.admissionId}`
-                                  : `/manager-dashboard/fee-collection?admissionId=${rec.admissionId}`;
-                                window.location.href = feeUrl;
-                              }}
+                              onClick={() => openPayment(rec)}
                               className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-[11px] rounded-lg border border-emerald-200 transition-colors cursor-pointer"
                               title="Record Payment"
                             >
@@ -744,13 +846,7 @@ export default function PendingCollectionPage() {
                             {/* Add Follow-up */}
                             <button
                               onClick={() => {
-                                setActiveFollowupRecord({
-                                  _id: rec._id,
-                                  studentFullName: rec.studentName,
-                                  primaryPhoneMobile: rec.mobileNumber,
-                                  targetCourse: rec.course,
-                                  targetBrand: rec.brand
-                                });
+                                setActiveFollowupRecord(rec);
                               }}
                               className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] rounded-lg border border-indigo-200 transition-colors cursor-pointer"
                               title="Schedule Follow-up"

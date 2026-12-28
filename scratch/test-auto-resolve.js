@@ -33,7 +33,7 @@ async function resolveMongoUri(srvUri) {
 }
 
 async function test() {
-  const srvUri = "mongodb+srv://syncforgesolutions_db_user:MySecurePassword12@cluster0.jq4axfo.mongodb.net/syncforge_db?retryWrites=true&w=majority&appName=Cluster0";
+  const srvUri = process.env.MONGODB_URI;
   const finalUri = await resolveMongoUri(srvUri);
   
   try {

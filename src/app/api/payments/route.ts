@@ -505,9 +505,10 @@ export async function POST(req: Request) {
           {
             $or: [
               { linkedStudentId: admission._id.toString() },
-              { linkedStudentName: admission.fullName }
+              // Name match only for old tasks with no student id, so namesakes are left alone
+              { linkedStudentName: admission.fullName, linkedStudentId: { $in: [null, ""] } }
             ],
-            taskType: { $in: ["Fee Follow-up", "Fee Collection", "EMI Recovery", "Follow-up"] },
+            taskType: { $in: ["Fee Follow-up", "Fee Followup", "Fee Collection", "EMI Recovery", "Follow-up"] },
             status: { $in: ["Pending", "In Progress"] }
           },
           {

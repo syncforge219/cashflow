@@ -70,8 +70,8 @@ export async function POST(req: Request) {
       try {
         await Task.updateMany(
           {
-            $or: [{ linkedStudentId: String(admission._id) }, { linkedStudentName: admission.fullName }],
-            taskType: { $in: ["Fee Follow-up", "Fee Collection", "EMI Recovery", "Follow-up"] },
+            $or: [{ linkedStudentId: String(admission._id) }, { linkedStudentName: admission.fullName, linkedStudentId: { $in: [null, ""] } }],
+            taskType: { $in: ["Fee Follow-up", "Fee Followup", "Fee Collection", "EMI Recovery", "Follow-up"] },
             status: { $in: ["Pending", "In Progress"] },
           },
           { $set: { status: "Completed", completedAt: new Date() } }

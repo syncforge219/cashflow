@@ -297,6 +297,10 @@ export async function GET(req: Request) {
         lastFollowupNotes: lastTask ? lastTask.description || lastTask.title || null : null,
         hasEmi: schedule.items.some((i) => i.kind === "EMI"),
         numInstallments: schedule.items.filter((i) => i.kind === "EMI").length || 1,
+        // Every unpaid instalment, for the date-wise collection view
+        dues: schedule.items
+          .filter((i) => i.dueAmount > 0)
+          .map((i) => ({ dateKey: i.dueDateKey, label: i.label, amount: i.dueAmount })),
       };
 
       if (bucketFilter && !matchesBucket(bucketFilter, categoryKey)) return;

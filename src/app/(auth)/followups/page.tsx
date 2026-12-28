@@ -8,6 +8,8 @@ import { useUser } from "@/app/component/context/user-context";
 import LeadProfile from "@/components/LeadProfile";
 import AddEnquiryModal from "@/components/AddEnquiryModal";
 import AdvancedSearchModal, { AdvancedSearchFilterState } from "@/components/AdvancedSearchModal";
+import FeeFollowupModal from "@/components/FeeFollowupModal";
+import { feeFollowupRows, type FeeFollowupRow } from "@/lib/feeFollowupRows";
 import AddFollowupModal from "@/components/AddFollowupModal";
 import FollowupTimelineModal from "@/components/FollowupTimelineModal";
 import FollowupPerformanceModal from "@/components/FollowupPerformanceModal";
@@ -55,20 +57,7 @@ interface EnquiryFollowupRecord {
   isAdmitted?: boolean;
 }
 
-interface FeesFollowupRecord {
-  _id: string;
-  admissionId: string;
-  fullName: string;
-  mobileNumber: string;
-  counsellor?: string;
-  brand?: string;
-  course?: string;
-  remainingBalance: number;
-  followupDueDate: string;
-  feesDueDate: string;
-  dueAmount: number;
-  installmentIndex?: number;
-}
+type FeesFollowupRecord = FeeFollowupRow;
 
 const phoneDigits = (phone?: string) => (phone || "").replace(/\D/g, "");
 
@@ -118,7 +107,7 @@ const describeDue = (rec: EnquiryFollowupRecord) => {
 
 const feeReminderText = (rec: FeesFollowupRecord) =>
   `Hello ${rec.fullName}, this is a reminder that your fee instalment of ₹${rec.dueAmount.toLocaleString("en-IN")} for ${rec.course} ` +
-  `is due on ${formatDate(rec.feesDueDate)}. Please ignore this message if already paid. Thank you.`;
+  `${rec.feesDueDate < todayKey() ? "was" : "is"} due on ${formatDate(rec.feesDueDate)}. Please ignore this message if already paid. Thank you.`;
 
 const priorityTextClass = (priority?: string) =>
   priority === "Urgent"
@@ -260,6 +249,7 @@ export default function FollowupPage() {
   // Data Loading States
   const [enquiries, setEnquiries] = useState<any[]>([]);
   const [admissions, setAdmissions] = useState<any[]>([]);
+  const [activeFeeRecord, setActiveFeeRecord] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Interactive Lead Modal & Add Modal State
@@ -1068,77 +1058,19 @@ export default function FollowupPage() {
   // -------------------------------------------------------------
   // PROCESSED FEES FOLLOWUPS DATA
   // -------------------------------------------------------------
-  const processedFeesFollowups = useMemo(() => {
-    const list: FeesFollowupRecord[] = [];
-    const todayStr = todayKey();
-
-    admissions.forEach((adm: any) => {
-      if (adm.remainingBalance > 0) {
-        const emiPlan = Array.isArray(adm.customEmiPlan) ? adm.customEmiPlan : [];
-        const unpaidInstallments = emiPlan.filter((plan: any) => !plan.isPaid);
-
-        const admBrand = (adm.brand || adm.targetBrand || "").trim();
-
-        if (unpaidInstallments.length > 0) {
-          unpaidInstallments.forEach((inst: any, idx: number) => {
-            // Bug Fix: Prefer nextFollowupDate or ptpDate from fee follow-up over original EMI dueDate
-            const activeDueDate = adm.nextFollowupDate || adm.ptpDate || inst.dueDate;
-            const feesDueDateStr = activeDueDate ? toDateKey(new Date(activeDueDate)) : todayStr;
-            list.push({
-              _id: adm._id,
-              admissionId: adm.admissionId || "ADM-N/A",
-              fullName: adm.fullName || "Unnamed Student",
-              mobileNumber: adm.mobileNumber || "N/A",
-              counsellor: adm.counsellor || "Unassigned",
-              brand: admBrand,
-              course: adm.course || "Program",
-              remainingBalance: adm.remainingBalance || 0,
-              followupDueDate: feesDueDateStr,
-              feesDueDate: feesDueDateStr,
-              dueAmount: inst.amount || Math.round((adm.remainingBalance || 0) / unpaidInstallments.length),
-              installmentIndex: idx + 1,
-            });
-          });
-        } else {
-          // Fallback if no custom EMI array exists
-          const fallbackDueDate = adm.downpaymentDueDate ? toDateKey(new Date(adm.downpaymentDueDate)) : todayStr;
-          list.push({
-            _id: adm._id,
-            admissionId: adm.admissionId || "ADM-N/A",
-            fullName: adm.fullName || "Unnamed Student",
-            mobileNumber: adm.mobileNumber || "N/A",
-            counsellor: adm.counsellor || "Unassigned",
-            brand: admBrand,
-            course: adm.course || "Program",
-            remainingBalance: adm.remainingBalance || 0,
-            followupDueDate: fallbackDueDate,
-            feesDueDate: fallbackDueDate,
-            dueAmount: adm.remainingBalance || 0,
-          });
-        }
-      }
-    });
-
-    return list;
-  }, [admissions]);
+  const processedFeesFollowups = useMemo(() => admissions.flatMap((adm: any) => feeFollowupRows(adm)), [admissions]);
 
   // Filtered Fees Records strictly isolated by active Brand / Scope
-  const filteredFeesRecords = useMemo(() => {
-    const todayStr = todayKey();
-    const todayTime = new Date(todayStr).getTime();
+  const isMyFeeRecord = useCallback(
+    (rec: FeesFollowupRecord) =>
+      isRecordOwnedByUser({ assignedCrmAdvisor: rec.counsellor, assignedCrmAdvisorId: rec.counsellorId }, user),
+    [isRecordOwnedByUser, user]
+  );
+  const myFeeTotal = useMemo(() => processedFeesFollowups.filter(isMyFeeRecord).length, [processedFeesFollowups, isMyFeeRecord]);
 
+  // Every filter except the tab, so the tab counts always match their lists
+  const matchingFeesRecords = useMemo(() => {
     return processedFeesFollowups.filter((rec) => {
-      const recTime = new Date(rec.feesDueDate).getTime();
-
-      // Tab filter
-      if (feesTab === "today") {
-        if (rec.feesDueDate !== todayStr && recTime > todayTime) return false;
-      } else if (feesTab === "overdue") {
-        if (recTime >= todayTime) return false;
-      } else if (feesTab === "upcoming") {
-        if (recTime <= todayTime) return false;
-      }
-
       // 1. User Brand Scope Isolation
       const recBrandLower = (rec.brand || "").toLowerCase().trim();
       if (isUserBrandRestricted && allowedUserBrands.length > 0) {
@@ -1157,6 +1089,9 @@ export default function FollowupPage() {
       if (filterAdvisor !== "All" && (rec.counsellor || "").toLowerCase() !== filterAdvisor.toLowerCase()) return false;
       if (filterCourse !== "All" && (rec.course || "").toLowerCase() !== filterCourse.toLowerCase()) return false;
 
+      // My Follow-ups
+      if (onlyMyFollowups && !isMyFeeRecord(rec)) return false;
+
       // Global Search Query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -1174,39 +1109,37 @@ export default function FollowupPage() {
 
       return true;
     });
-  }, [processedFeesFollowups, feesTab, searchQuery, filterBrand, filterAdvisor, filterCourse, isUserBrandRestricted, allowedUserBrands]);
+  }, [processedFeesFollowups, searchQuery, filterBrand, filterAdvisor, filterCourse, isUserBrandRestricted, allowedUserBrands, onlyMyFollowups, isMyFeeRecord]);
 
-  // Tab Counters for Fees Mode strictly isolated by active Brand / Scope
-  const feesCounts = useMemo(() => {
+  const feesByTab = useMemo(() => {
     const todayStr = todayKey();
-    const todayTime = new Date(todayStr).getTime();
+    // Earliest date first
+    const sorted = [...matchingFeesRecords].sort(
+      (x, y) => x.followupDueDate.localeCompare(y.followupDueDate) || x.feesDueDate.localeCompare(y.feesDueDate)
+    );
+    return {
+      today: sorted.filter((rec) => rec.followupDueDate <= todayStr),
+      overdue: sorted.filter((rec) => rec.followupDueDate < todayStr),
+      upcoming: sorted.filter((rec) => rec.followupDueDate > todayStr),
+    };
+  }, [matchingFeesRecords]);
 
-    let today = 0, overdue = 0, upcoming = 0;
+  const filteredFeesRecords = feesByTab[feesTab];
+  const feesCounts = { today: feesByTab.today.length, overdue: feesByTab.overdue.length, upcoming: feesByTab.upcoming.length };
+  const sumDue = (list: FeesFollowupRecord[]) => Math.round(list.reduce((sum, rec) => sum + rec.dueAmount, 0) * 100) / 100;
 
-    processedFeesFollowups.forEach((rec) => {
-      // Brand Scope and Filter Brand isolation for fees counts
-      const recBrandLower = (rec.brand || "").toLowerCase().trim();
-      if (isUserBrandRestricted && allowedUserBrands.length > 0) {
-        const matchesUserBrand = allowedUserBrands.some(
-          (ub) => recBrandLower === ub || recBrandLower.includes(ub) || ub.includes(recBrandLower)
-        );
-        if (!matchesUserBrand) return;
-      }
-      if (filterBrand !== "All" && filterBrand !== "All Brands" && recBrandLower !== filterBrand.toLowerCase().trim()) {
-        return;
-      }
-
-      const recTime = new Date(rec.feesDueDate).getTime();
-      if (rec.feesDueDate === todayStr || recTime <= todayTime) {
-        today++;
-        if (recTime < todayTime) overdue++;
-      } else if (recTime > todayTime) {
-        upcoming++;
-      }
+  const openFeeFollowup = (rec: FeesFollowupRecord) =>
+    setActiveFeeRecord({
+      _id: rec._id,
+      admissionId: rec.admissionId,
+      studentName: rec.fullName,
+      mobileNumber: rec.mobileNumber,
+      counsellor: rec.counsellor === "Unassigned" ? "" : rec.counsellor,
+      agreedFee: rec.totalFee,
+      remainingBalance: rec.remainingBalance,
+      pendingInstallmentAmount: rec.amountDueNow,
+      dueDate: rec.feesDueDate,
     });
-
-    return { today, overdue, upcoming };
-  }, [processedFeesFollowups, isUserBrandRestricted, allowedUserBrands, filterBrand]);
 
   // Pagination for Active Mode
   const activeRecordsLength = activeMode === "enquiry" ? filteredEnquiryRecords.length : filteredFeesRecords.length;
@@ -1314,9 +1247,9 @@ export default function FollowupPage() {
   ];
 
   const feesTabs = [
-    { key: "today", label: "Due by today", count: feesCounts.today, hint: "Instalments due today, including overdue ones", activeClass: "border-orange-500 text-orange-600", badgeClass: "bg-orange-100 text-orange-700" },
-    { key: "overdue", label: "Overdue", count: feesCounts.overdue, hint: "Instalments whose due date has passed", activeClass: "border-rose-500 text-rose-600", badgeClass: "bg-rose-100 text-rose-700" },
-    { key: "upcoming", label: "Upcoming", count: feesCounts.upcoming, hint: "Instalments due after today", activeClass: "border-emerald-500 text-emerald-600", badgeClass: "bg-emerald-100 text-emerald-700" },
+    { key: "today", label: "Due by today", count: feesCounts.today, hint: "Fees or follow-ups due today, including overdue ones", activeClass: "border-orange-500 text-orange-600", badgeClass: "bg-orange-100 text-orange-700" },
+    { key: "overdue", label: "Overdue", count: feesCounts.overdue, hint: "Fees or follow-ups whose date has passed", activeClass: "border-rose-500 text-rose-600", badgeClass: "bg-rose-100 text-rose-700" },
+    { key: "upcoming", label: "Upcoming", count: feesCounts.upcoming, hint: "Fees or follow-ups after today", activeClass: "border-emerald-500 text-emerald-600", badgeClass: "bg-emerald-100 text-emerald-700" },
   ];
 
   const emptyStateMessage = (() => {
@@ -1548,11 +1481,11 @@ export default function FollowupPage() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0ZM4.501 20.118a7.5 7.5 0 0 1 14.998 0A17.933 17.933 0 0 1 12 21.75c-2.676 0-5.216-.584-7.499-1.632Z" />
             </svg>
             <span>My Follow-ups</span>
-            {myFollowupTotal > 0 && (
+            {(activeMode === "fees" ? myFeeTotal : myFollowupTotal) > 0 && (
               <span className={`px-1.5 rounded-full text-[10px] font-black ${
                 onlyMyFollowups ? "bg-white text-indigo-700" : "bg-indigo-100 text-indigo-700"
               }`}>
-                {myFollowupTotal}
+                {activeMode === "fees" ? myFeeTotal : myFollowupTotal}
               </span>
             )}
           </button>
@@ -1647,6 +1580,12 @@ export default function FollowupPage() {
           </div>
 
           <div className="flex items-center gap-2 py-2 shrink-0">
+            {activeMode === "fees" && (
+              <span className="text-xs font-bold text-slate-500">
+                To collect: <span className="font-black text-rose-600">₹{sumDue(filteredFeesRecords).toLocaleString("en-IN")}</span>
+              </span>
+            )}
+
             {/* New leads: pick the creation day */}
             {activeMode === "enquiry" && enquiryTab === "new" && (
               <>
@@ -2303,7 +2242,7 @@ export default function FollowupPage() {
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
                       {paginatedFeesRecords.map((rec: FeesFollowupRecord, idx: number) => {
                         const initial = (rec.fullName || "S").charAt(0).toUpperCase();
-                        const due = describeDueKey(rec.feesDueDate);
+                        const due = describeDueKey(rec.followupDueDate);
                         return (
                           <div
                             key={`${rec._id}-${idx}`}
@@ -2321,7 +2260,7 @@ export default function FollowupPage() {
                                     </h3>
                                     <span className="text-[10px] font-mono font-extrabold text-slate-400 block truncate">
                                       {rec.admissionId}
-                                      {rec.installmentIndex ? ` · Instalment ${rec.installmentIndex}` : ""}
+                                      {` · ${rec.label}`}
                                     </span>
                                   </div>
                                 </div>
@@ -2339,10 +2278,16 @@ export default function FollowupPage() {
                                 </div>
                                 <div className="flex items-center justify-between text-[11px]">
                                   <span className="text-slate-400 font-semibold uppercase text-[9px] tracking-wider">Due</span>
-                                  <span className={`font-black ${due.className}`} title={formatDate(rec.feesDueDate)}>
+                                  <span className={`font-black ${due.className}`} title={formatDate(rec.followupDueDate)}>
                                     📅 {due.label}
                                   </span>
                                 </div>
+                                {rec.followupDueDate !== rec.feesDueDate && (
+                                  <div className="flex items-center justify-between text-[11px]">
+                                    <span className="text-slate-400 font-semibold uppercase text-[9px] tracking-wider">Fee due</span>
+                                    <span className="font-extrabold text-slate-700">{formatDate(rec.feesDueDate)}</span>
+                                  </div>
+                                )}
                                 <div className="flex items-center justify-between text-[11px]">
                                   <span className="text-slate-400 font-semibold uppercase text-[9px] tracking-wider">Course</span>
                                   <span className="font-extrabold text-slate-800 truncate max-w-[140px]" title={rec.course}>
@@ -2352,10 +2297,18 @@ export default function FollowupPage() {
                               </div>
                             </div>
 
-                            <div className="bg-slate-50 px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-2 shrink-0">
-                              <span className="text-[11px] font-bold text-slate-500 truncate" title={rec.counsellor}>
+                            <div className="bg-slate-50 px-4 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+                              <span className="w-full text-[11px] font-bold text-slate-500 truncate" title={rec.counsellor}>
                                 👤 {rec.counsellor || "Unassigned"}
                               </span>
+                              <button
+                                  type="button"
+                                  onClick={() => openFeeFollowup(rec)}
+                                  className="whitespace-nowrap px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-extrabold cursor-pointer"
+                                  title="Log a fee follow-up"
+                                >
+                                  📝 Follow-up
+                                </button>
                               {hasRealPhone(rec.mobileNumber) ? (
                                 <div className="flex items-center gap-1.5">
                                   <a
@@ -2370,7 +2323,7 @@ export default function FollowupPage() {
                                     href={whatsAppLink(rec.mobileNumber, feeReminderText(rec))}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-extrabold transition-colors"
+                                    className="whitespace-nowrap px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-extrabold transition-colors"
                                     title="Send a fee reminder on WhatsApp"
                                   >
                                     💬 Send reminder
@@ -2412,18 +2365,31 @@ export default function FollowupPage() {
                       </tr>
                     ) : (
                       paginatedFeesRecords.map((rec: FeesFollowupRecord, idx: number) => {
-                        const due = describeDueKey(rec.feesDueDate);
+                        const due = describeDueKey(rec.followupDueDate);
+                        const isNewDate = idx === 0 || paginatedFeesRecords[idx - 1].followupDueDate !== rec.followupDueDate;
+                        const sameDate = isNewDate ? filteredFeesRecords.filter((x) => x.followupDueDate === rec.followupDueDate) : [];
                         return (
-                          <tr key={`${rec._id}-${idx}`} className="hover:bg-slate-50 transition-colors">
+                          <React.Fragment key={`${rec._id}-${rec.feesDueDate}-${idx}`}>
+                          {isNewDate && (
+                            <tr className="bg-slate-50 text-slate-700">
+                              <td colSpan={7} className="py-2 px-4 font-extrabold">
+                                <div className="flex items-center justify-between">
+                                  <span>📅 {formatDate(rec.followupDueDate)}</span>
+                                  <span>{sameDate.length} payment(s) • ₹{sumDue(sameDate).toLocaleString("en-IN")}</span>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                          <tr className="hover:bg-slate-50 transition-colors">
                             <td className="py-3 px-4 whitespace-nowrap">
                               <div className={`font-black ${due.className}`}>{due.label}</div>
-                              <div className="text-[10px] text-slate-400 font-semibold">{formatDate(rec.feesDueDate)}</div>
+                              <div className="text-[10px] text-slate-400 font-semibold">
+                                {rec.followupDueDate === rec.feesDueDate ? formatDate(rec.feesDueDate) : `Fee due ${formatDate(rec.feesDueDate)}`}
+                              </div>
                             </td>
                             <td className="py-3 px-4 font-black text-rose-600 whitespace-nowrap">
                               ₹{rec.dueAmount.toLocaleString("en-IN")}
-                              {rec.installmentIndex ? (
-                                <div className="text-[10px] text-slate-400 font-semibold">Instalment {rec.installmentIndex}</div>
-                              ) : null}
+                              <div className="text-[10px] text-slate-400 font-semibold">{rec.label}</div>
                             </td>
                             <td className="py-3 px-4 max-w-[220px]">
                               <div className="font-extrabold text-slate-900 truncate" title={rec.fullName}>{rec.fullName}</div>
@@ -2444,6 +2410,15 @@ export default function FollowupPage() {
                             </td>
                             <td className="py-3 px-4 text-slate-700 max-w-[140px] truncate" title={rec.counsellor}>{rec.counsellor}</td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openFeeFollowup(rec)}
+                                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-extrabold cursor-pointer"
+                                  title="Log a fee follow-up"
+                                >
+                                  📝 Follow-up
+                                </button>
                               {hasRealPhone(rec.mobileNumber) && (
                                 <div className="inline-flex items-center gap-1.5">
                                   <a
@@ -2465,8 +2440,10 @@ export default function FollowupPage() {
                                   </a>
                                 </div>
                               )}
+                              </div>
                             </td>
                           </tr>
+                          </React.Fragment>
                         );
                       })
                     )}
@@ -2540,6 +2517,18 @@ export default function FollowupPage() {
       />
 
       {/* Add Followup & History Modal matching Screenshots */}
+      {activeFeeRecord && (
+        <FeeFollowupModal
+          isOpen
+          record={activeFeeRecord}
+          onClose={() => setActiveFeeRecord(null)}
+          onSuccess={() => {
+            setActiveFeeRecord(null);
+            fetchData();
+          }}
+        />
+      )}
+
       <AddFollowupModal
         isOpen={isQuickFollowupModalOpen}
         onClose={() => setIsQuickFollowupModalOpen(false)}
