@@ -21,6 +21,8 @@ export interface FeeFollowupRow {
   feesDueDate: string;
   dueAmount: number;
   label: string;
+  /** Remark from the latest fee follow-up, empty when none was logged */
+  lastRemark: string;
 }
 
 /**
@@ -69,6 +71,7 @@ export function feeFollowupRows(adm: any, today: string = todayKey()): FeeFollow
         feesDueDate: item.dueDateKey,
         dueAmount: item.dueAmount,
         label: item.label,
+        lastRemark: String(adm.lastFollowupNotes || "").trim(),
       };
     });
 }

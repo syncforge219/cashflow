@@ -1101,8 +1101,9 @@ export default function FollowupPage() {
         const matchId = rec.admissionId.toLowerCase().includes(q);
         const matchCounsellor = (rec.counsellor || "").toLowerCase().includes(q);
         const matchAmount = String(rec.dueAmount).includes(q);
+        const matchRemark = rec.lastRemark.toLowerCase().includes(q);
 
-        if (!matchName && !matchPhone && !matchCourse && !matchId && !matchCounsellor && !matchAmount) {
+        if (!matchName && !matchPhone && !matchCourse && !matchId && !matchCounsellor && !matchAmount && !matchRemark) {
           return false;
         }
       }
@@ -1118,7 +1119,8 @@ export default function FollowupPage() {
       (x, y) => x.followupDueDate.localeCompare(y.followupDueDate) || x.feesDueDate.localeCompare(y.feesDueDate)
     );
     return {
-      today: sorted.filter((rec) => rec.followupDueDate <= todayStr),
+      // Today only: anything older is under Overdue
+      today: sorted.filter((rec) => rec.followupDueDate === todayStr),
       overdue: sorted.filter((rec) => rec.followupDueDate < todayStr),
       upcoming: sorted.filter((rec) => rec.followupDueDate > todayStr),
     };
@@ -1128,8 +1130,9 @@ export default function FollowupPage() {
   const feesCounts = { today: feesByTab.today.length, overdue: feesByTab.overdue.length, upcoming: feesByTab.upcoming.length };
   const sumDue = (list: FeesFollowupRecord[]) => Math.round(list.reduce((sum, rec) => sum + rec.dueAmount, 0) * 100) / 100;
 
-  const openFeeFollowup = (rec: FeesFollowupRecord) =>
+  const openFeeFollowup = (rec: FeesFollowupRecord, tab: "add" | "history" = "add") =>
     setActiveFeeRecord({
+      initialTab: tab,
       _id: rec._id,
       admissionId: rec.admissionId,
       studentName: rec.fullName,
@@ -1247,7 +1250,7 @@ export default function FollowupPage() {
   ];
 
   const feesTabs = [
-    { key: "today", label: "Due by today", count: feesCounts.today, hint: "Fees or follow-ups due today, including overdue ones", activeClass: "border-orange-500 text-orange-600", badgeClass: "bg-orange-100 text-orange-700" },
+    { key: "today", label: "Due today", count: feesCounts.today, hint: feesCounts.overdue > 0 ? `Fees or follow-ups for today only (${feesCounts.overdue} older ones are under Overdue)` : "Fees or follow-ups for today", activeClass: "border-orange-500 text-orange-600", badgeClass: "bg-orange-100 text-orange-700" },
     { key: "overdue", label: "Overdue", count: feesCounts.overdue, hint: "Fees or follow-ups whose date has passed", activeClass: "border-rose-500 text-rose-600", badgeClass: "bg-rose-100 text-rose-700" },
     { key: "upcoming", label: "Upcoming", count: feesCounts.upcoming, hint: "Fees or follow-ups after today", activeClass: "border-emerald-500 text-emerald-600", badgeClass: "bg-emerald-100 text-emerald-700" },
   ];
@@ -1255,7 +1258,9 @@ export default function FollowupPage() {
   const emptyStateMessage = (() => {
     if (searchQuery.trim() || activeFilterChips.length > 0) return "No follow-ups match your search or filters.";
     if (activeMode === "fees") {
-      return feesTab === "upcoming" ? "No upcoming fee instalments." : "No fee instalments due. 🎉";
+      if (feesTab === "upcoming") return "No upcoming fee instalments.";
+      if (feesTab === "overdue") return "No overdue fee follow-ups. 🎉";
+      return feesCounts.overdue > 0 ? `Nothing due today. ${feesCounts.overdue} overdue ${feesCounts.overdue === 1 ? "is" : "are"} under the Overdue tab.` : "No fee follow-ups due today. 🎉";
     }
     switch (enquiryTab) {
       case "today":
@@ -1387,7 +1392,7 @@ export default function FollowupPage() {
               placeholder={
                 activeMode === "enquiry"
                   ? "Search name, phone, course, enquiry ID or remark…"
-                  : "Search student, phone, course, admission ID or counsellor…"
+                  : "Search student, phone, course, admission ID, counsellor or remark…"
               }
               aria-label="Search follow-ups"
               className="w-full pl-9 pr-16 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-600 transition-all"
@@ -2295,6 +2300,10 @@ export default function FollowupPage() {
                                   </span>
                                 </div>
                               </div>
+
+                              <div className="text-[11px] text-slate-600 bg-slate-100/60 p-2.5 rounded-xl border border-slate-200/60 line-clamp-2 italic">
+                                &ldquo;{rec.lastRemark || "No fee follow-up remark logged."}&rdquo;
+                              </div>
                             </div>
 
                             <div className="bg-slate-50 px-4 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -2303,11 +2312,19 @@ export default function FollowupPage() {
                               </span>
                               <button
                                   type="button"
-                                  onClick={() => openFeeFollowup(rec)}
-                                  className="whitespace-nowrap px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-extrabold cursor-pointer"
-                                  title="Log a fee follow-up"
+                                  onClick={() => openFeeFollowup(rec, "history")}
+                                  className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-[11px] font-extrabold cursor-pointer"
+                                  title="Follow-up history"
                                 >
-                                  📝 Follow-up
+                                  🕒 History
+                                </button>
+                              <button
+                                  type="button"
+                                  onClick={() => openFeeFollowup(rec)}
+                                  className="whitespace-nowrap px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-extrabold transition-colors active:scale-95 cursor-pointer"
+                                  title="Add a remark and the next follow-up date"
+                                >
+                                  + Log follow-up
                                 </button>
                               {hasRealPhone(rec.mobileNumber) ? (
                                 <div className="flex items-center gap-1.5">
@@ -2351,17 +2368,18 @@ export default function FollowupPage() {
                       <th className="py-3 px-4 min-w-[130px]">Phone</th>
                       <th className="py-3 px-4 min-w-[160px]">Course</th>
                       <th className="py-3 px-4 min-w-[120px]">Counsellor</th>
-                      <th className="py-3 px-4 text-right min-w-[170px]">Actions</th>
+                      <th className="py-3 px-4 min-w-[180px]">Last remark</th>
+                      <th className="py-3 px-4 text-right min-w-[250px]">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-semibold text-slate-700">
                     {isLoading ? (
                       <tr>
-                        <td colSpan={7} className="py-12 text-center text-slate-400 animate-pulse">Loading fee follow-ups…</td>
+                        <td colSpan={8} className="py-12 text-center text-slate-400 animate-pulse">Loading fee follow-ups…</td>
                       </tr>
                     ) : paginatedFeesRecords.length === 0 ? (
                       <tr>
-                        <td colSpan={7} className="py-14 text-center text-slate-500 font-bold">{emptyStateMessage}</td>
+                        <td colSpan={8} className="py-14 text-center text-slate-500 font-bold">{emptyStateMessage}</td>
                       </tr>
                     ) : (
                       paginatedFeesRecords.map((rec: FeesFollowupRecord, idx: number) => {
@@ -2372,7 +2390,7 @@ export default function FollowupPage() {
                           <React.Fragment key={`${rec._id}-${rec.feesDueDate}-${idx}`}>
                           {isNewDate && (
                             <tr className="bg-slate-50 text-slate-700">
-                              <td colSpan={7} className="py-2 px-4 font-extrabold">
+                              <td colSpan={8} className="py-2 px-4 font-extrabold">
                                 <div className="flex items-center justify-between">
                                   <span>📅 {formatDate(rec.followupDueDate)}</span>
                                   <span>{sameDate.length} payment(s) • ₹{sumDue(sameDate).toLocaleString("en-IN")}</span>
@@ -2409,15 +2427,19 @@ export default function FollowupPage() {
                               {rec.brand && <div className="text-[10px] font-bold text-emerald-700 uppercase tracking-wide truncate">{rec.brand}</div>}
                             </td>
                             <td className="py-3 px-4 text-slate-700 max-w-[140px] truncate" title={rec.counsellor}>{rec.counsellor}</td>
+                            <td className="py-3 px-4 text-slate-500 max-w-[220px]">
+                              <p className="line-clamp-2 font-medium" title={rec.lastRemark}>{rec.lastRemark || "-"}</p>
+                            </td>
                             <td className="py-3 px-4 text-right whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() => openFeeFollowup(rec)}
-                                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-extrabold cursor-pointer"
-                                  title="Log a fee follow-up"
+                                  onClick={() => openFeeFollowup(rec, "history")}
+                                  className="w-8 h-8 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 flex items-center justify-center cursor-pointer"
+                                  title="Follow-up history"
+                                  aria-label={`Follow-up history for ${rec.fullName}`}
                                 >
-                                  📝 Follow-up
+                                  🕒
                                 </button>
                               {hasRealPhone(rec.mobileNumber) && (
                                 <div className="inline-flex items-center gap-1.5">
@@ -2440,6 +2462,14 @@ export default function FollowupPage() {
                                   </a>
                                 </div>
                               )}
+                                <button
+                                  type="button"
+                                  onClick={() => openFeeFollowup(rec)}
+                                  className="whitespace-nowrap px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-extrabold transition-colors active:scale-95 cursor-pointer"
+                                  title="Add a remark and the next follow-up date"
+                                >
+                                  + Log follow-up
+                                </button>
                               </div>
                             </td>
                           </tr>
@@ -2521,6 +2551,7 @@ export default function FollowupPage() {
         <FeeFollowupModal
           isOpen
           record={activeFeeRecord}
+          initialTab={activeFeeRecord.initialTab}
           onClose={() => setActiveFeeRecord(null)}
           onSuccess={() => {
             setActiveFeeRecord(null);

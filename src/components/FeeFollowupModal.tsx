@@ -15,6 +15,8 @@ interface FeeFollowupModalProps {
   onClose: () => void;
   record: any | null;
   onSuccess: () => void;
+  /** Open straight on the history list instead of the form */
+  initialTab?: "add" | "history";
 }
 
 export default function FeeFollowupModal({
@@ -22,6 +24,7 @@ export default function FeeFollowupModal({
   onClose,
   record,
   onSuccess,
+  initialTab = "add",
 }: FeeFollowupModalProps) {
   const [activeTab, setActiveTab] = useState<"add" | "history">("add");
 
@@ -46,6 +49,7 @@ export default function FeeFollowupModal({
 
   useEffect(() => {
     if (isOpen && record) {
+      setActiveTab(initialTab);
       setRemarks("");
       setPtpDate(todayYYYYMMDD);
       setFollowupStatus("PTP (Promised to Pay)");

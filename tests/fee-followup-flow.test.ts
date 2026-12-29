@@ -164,6 +164,8 @@ describe("Fee follow-up flow", () => {
     assert.deepEqual(view({ nextFollowupDate: at(2) }).map((r) => r[1]), [at(2), at(5), at(40)]);
     // Overdue money paid: the old follow-up must not make the next instalment look overdue
     assert.deepEqual(view({ nextFollowupDate: at(-1), paidAmountPaise: 1000000 }).map((r) => r[1]), [at(5), at(40)]);
+    // The latest remark travels with every row
+    assert.equal(feeFollowupRows({ ...adm, lastFollowupNotes: " [PTP] will pay " }, today)[0].lastRemark, "[PTP] will pay");
     // Fully paid: nothing to follow up
     assert.deepEqual(view({ paidAmountPaise: 3000000 }), []);
     // No custom plan: due 30 days after admission, not "today"
