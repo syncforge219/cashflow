@@ -10,6 +10,7 @@ export interface FeeFollowupRow {
   counsellorId?: string;
   brand: string;
   course: string;
+  batch: string;
   /** Agreed fee and full balance of the student */
   totalFee: number;
   remainingBalance: number;
@@ -64,6 +65,7 @@ export function feeFollowupRows(adm: any, today: string = todayKey()): FeeFollow
         counsellorId: adm.counsellorId ? String(adm.counsellorId) : undefined,
         brand: (adm.brand || adm.targetBrand || "").trim(),
         course: adm.course || "Program",
+        batch: String(adm.batch || "").trim(),
         totalFee: schedule.totalFee,
         remainingBalance: schedule.outstanding,
         amountDueNow: schedule.amountDueNow > 0 ? schedule.amountDueNow : next.dueAmount,

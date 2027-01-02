@@ -9,6 +9,8 @@ import LeadProfile from "@/components/LeadProfile";
 import AddEnquiryModal from "@/components/AddEnquiryModal";
 import AdvancedSearchModal, { AdvancedSearchFilterState } from "@/components/AdvancedSearchModal";
 import FeeFollowupModal from "@/components/FeeFollowupModal";
+import FeeFilterPanel from "@/components/FeeFilterPanel";
+import { EMPTY_FEE_FILTERS, FeeFilters, activeFeeFilterCount, matchesFeeFilters } from "@/lib/feeFilters";
 import { feeFollowupRows, type FeeFollowupRow } from "@/lib/feeFollowupRows";
 import AddFollowupModal from "@/components/AddFollowupModal";
 import FollowupTimelineModal from "@/components/FollowupTimelineModal";
@@ -206,7 +208,8 @@ export default function FollowupPage() {
 
   // Tab Selection
   const [enquiryTab, setEnquiryTab] = useState<"today" | "new" | "pending" | "upcoming" | "completed" | "donot">("today");
-  const [feesTab, setFeesTab] = useState<"today" | "overdue" | "upcoming">("today");
+  const [feesTab, setFeesTab] = useState<"all" | "today" | "overdue" | "upcoming">("today");
+  const [feeFilters, setFeeFilters] = useState<FeeFilters>(EMPTY_FEE_FILTERS);
   const [completedFilter, setCompletedFilter] = useState<"all" | "today" | "yesterday">("all");
   const [selectedNewLeadDate, setSelectedNewLeadDate] = useState<string>(todayKey());
 
@@ -1092,6 +1095,9 @@ export default function FollowupPage() {
       // My Follow-ups
       if (onlyMyFollowups && !isMyFeeRecord(rec)) return false;
 
+      // Filter Report panel
+      if (!matchesFeeFilters(rec, feeFilters)) return false;
+
       // Global Search Query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
@@ -1110,7 +1116,7 @@ export default function FollowupPage() {
 
       return true;
     });
-  }, [processedFeesFollowups, searchQuery, filterBrand, filterAdvisor, filterCourse, isUserBrandRestricted, allowedUserBrands, onlyMyFollowups, isMyFeeRecord]);
+  }, [processedFeesFollowups, searchQuery, filterBrand, filterAdvisor, filterCourse, isUserBrandRestricted, allowedUserBrands, onlyMyFollowups, isMyFeeRecord, feeFilters]);
 
   const feesByTab = useMemo(() => {
     const todayStr = todayKey();
@@ -1119,6 +1125,7 @@ export default function FollowupPage() {
       (x, y) => x.followupDueDate.localeCompare(y.followupDueDate) || x.feesDueDate.localeCompare(y.feesDueDate)
     );
     return {
+      all: sorted,
       // Today only: anything older is under Overdue
       today: sorted.filter((rec) => rec.followupDueDate === todayStr),
       overdue: sorted.filter((rec) => rec.followupDueDate < todayStr),
@@ -1127,8 +1134,23 @@ export default function FollowupPage() {
   }, [matchingFeesRecords]);
 
   const filteredFeesRecords = feesByTab[feesTab];
-  const feesCounts = { today: feesByTab.today.length, overdue: feesByTab.overdue.length, upcoming: feesByTab.upcoming.length };
+  const feesCounts = { all: feesByTab.all.length, today: feesByTab.today.length, overdue: feesByTab.overdue.length, upcoming: feesByTab.upcoming.length };
   const sumDue = (list: FeesFollowupRecord[]) => Math.round(list.reduce((sum, rec) => sum + rec.dueAmount, 0) * 100) / 100;
+  // Whole balance of the students in a list, each student counted once
+  const overallDue = (list: FeesFollowupRecord[]) => {
+    const byStudent = new Map(list.map((rec) => [rec._id, rec.remainingBalance]));
+    return { students: byStudent.size, amount: Math.round([...byStudent.values()].reduce((sum, v) => sum + v, 0) * 100) / 100 };
+  };
+  const feeFilterOptions = useMemo(() => {
+    const unique = (values: string[]) => Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    return { courses: unique(processedFeesFollowups.map((r) => r.course)), batches: unique(processedFeesFollowups.map((r) => r.batch)) };
+  }, [processedFeesFollowups]);
+  const handleFeeFiltersChange = (next: FeeFilters) => {
+    // A date range cuts across today / overdue / upcoming, so show the whole range together
+    if ((next.from || next.till) && (next.from !== feeFilters.from || next.till !== feeFilters.till)) setFeesTab("all");
+    setFeeFilters(next);
+    setCurrentPage(1);
+  };
 
   const openFeeFollowup = (rec: FeesFollowupRecord, tab: "add" | "history" = "add") =>
     setActiveFeeRecord({
@@ -1238,6 +1260,7 @@ export default function FollowupPage() {
     setFilterCourse("All");
     setFilterStage("All");
     setSearchQuery("");
+    setFeeFilters(EMPTY_FEE_FILTERS);
     setCurrentPage(1);
   };
 
@@ -1250,6 +1273,7 @@ export default function FollowupPage() {
   ];
 
   const feesTabs = [
+    { key: "all", label: "All pending", count: feesCounts.all, hint: "Every pending instalment that matches the filters", activeClass: "border-indigo-500 text-indigo-600", badgeClass: "bg-indigo-100 text-indigo-700" },
     { key: "today", label: "Due today", count: feesCounts.today, hint: feesCounts.overdue > 0 ? `Fees or follow-ups for today only (${feesCounts.overdue} older ones are under Overdue)` : "Fees or follow-ups for today", activeClass: "border-orange-500 text-orange-600", badgeClass: "bg-orange-100 text-orange-700" },
     { key: "overdue", label: "Overdue", count: feesCounts.overdue, hint: "Fees or follow-ups whose date has passed", activeClass: "border-rose-500 text-rose-600", badgeClass: "bg-rose-100 text-rose-700" },
     { key: "upcoming", label: "Upcoming", count: feesCounts.upcoming, hint: "Fees or follow-ups after today", activeClass: "border-emerald-500 text-emerald-600", badgeClass: "bg-emerald-100 text-emerald-700" },
@@ -1258,6 +1282,8 @@ export default function FollowupPage() {
   const emptyStateMessage = (() => {
     if (searchQuery.trim() || activeFilterChips.length > 0) return "No follow-ups match your search or filters.";
     if (activeMode === "fees") {
+      if (activeFeeFilterCount(feeFilters) > 0) return "No pending fees match your filters.";
+      if (feesTab === "all") return "No pending fees. 🎉";
       if (feesTab === "upcoming") return "No upcoming fee instalments.";
       if (feesTab === "overdue") return "No overdue fee follow-ups. 🎉";
       return feesCounts.overdue > 0 ? `Nothing due today. ${feesCounts.overdue} overdue ${feesCounts.overdue === 1 ? "is" : "are"} under the Overdue tab.` : "No fee follow-ups due today. 🎉";
@@ -1555,6 +1581,10 @@ export default function FollowupPage() {
               ✕ Clear all
             </button>
           </div>
+        )}
+
+        {activeMode === "fees" && (
+          <FeeFilterPanel filters={feeFilters} onChange={handleFeeFiltersChange} courses={feeFilterOptions.courses} batches={feeFilterOptions.batches} />
         )}
 
         {/* Tabs + tab-specific tools */}
@@ -2481,6 +2511,17 @@ export default function FollowupPage() {
                 </table>
               </div>
             ))}
+
+            {/* Sum of the pending fees in this list (all pages) */}
+            {activeMode === "fees" && filteredFeesRecords.length > 0 && (
+              <div className="px-5 py-2.5 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+                <span className="font-bold text-slate-500">{filteredFeesRecords.length} payment(s)</span>
+                <span className="font-black text-indigo-700 text-sm">Sum = ₹{sumDue(filteredFeesRecords).toLocaleString("en-IN")}</span>
+                <span className="font-bold text-slate-500">
+                  Overall due of {overallDue(filteredFeesRecords).students} student(s): <span className="font-black text-slate-800">₹{overallDue(filteredFeesRecords).amount.toLocaleString("en-IN")}</span>
+                </span>
+              </div>
+            )}
 
             {/* Pagination Controls */}
             {activeRecordsLength > 0 && (
